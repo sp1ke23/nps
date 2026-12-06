@@ -30,13 +30,14 @@ type LocalServer struct {
 }
 
 type Config struct {
-	content      string
-	title        []string
-	CommonConfig *CommonConfig
-	Hosts        []*file.Host
-	Tasks        []*file.Tunnel
-	Healths      []*file.Health
-	LocalServer  []*LocalServer
+	content         string
+	title           []string
+	targetOverrides map[targetOverrideKey]string
+	CommonConfig    *CommonConfig
+	Hosts           []*file.Host
+	Tasks           []*file.Tunnel
+	Healths         []*file.Health
+	LocalServer     []*LocalServer
 }
 
 func NewConfig(path string) (c *Config, err error) {
@@ -62,6 +63,16 @@ func NewConfig(path string) (c *Config, err error) {
 				nextIndex = len(c.content)
 			}
 			nowContent = c.content[nowIndex:nextIndex]
+
+			if c.title[i] != "[common]" {
+				isOverride, overrideErr := c.addTargetOverride(c.title[i], nowContent)
+				if overrideErr != nil {
+					return nil, overrideErr
+				}
+				if isOverride {
+					continue
+				}
+			}
 
 			if strings.Index(getTitleContent(c.title[i]), "secret") == 0 && !strings.Contains(nowContent, "mode") {
 				local := delLocalService(nowContent)
@@ -321,12 +332,6 @@ func getAllTitle(content string) (arr []string, err error) {
 	return
 }
 
-func splitStr(s string) (configDataArr []string) {
-	if common.IsWindows() {
-		configDataArr = strings.Split(s, "\r\n")
-	}
-	if len(configDataArr) < 3 {
-		configDataArr = strings.Split(s, "\n")
-	}
-	return
+func splitStr(s string) []string {
+	return strings.Split(strings.ReplaceAll(s, "\r\n", "\n"), "\n")
 }

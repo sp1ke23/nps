@@ -101,9 +101,13 @@ var errAdd = errors.New("The server returned an error, which port or host may ha
 func StartFromFile(path string) {
 	first := true
 	cnf, err := config.NewConfig(path)
-	if err != nil || cnf.CommonConfig == nil {
-		logs.Error("Config file %s loading error %s", path, err.Error())
-		os.Exit(0)
+	if err != nil {
+		logs.Error("Config file %s loading error: %v", path, err)
+		os.Exit(1)
+	}
+	if cnf.CommonConfig == nil {
+		logs.Error("Config file %s is missing [common]", path)
+		os.Exit(1)
 	}
 	logs.Info("Loading configuration file %s successfully", path)
 

@@ -211,7 +211,7 @@ func (s *TRPClient) newUdpConn(localAddr, rAddr string, md5Password string) {
 			s.logTrace("successful connection with client ,address %s", udpTunnel.RemoteAddr().String())
 			//read link info from remote
 			conn.Accept(nps_mux.NewMux(udpTunnel, s.bridgeConnType, s.disconnectTime), func(c net.Conn) {
-				go s.handleChan(c)
+				go s.handleChan(c, false)
 			})
 			break
 		}
@@ -236,18 +236,23 @@ func (s *TRPClient) newChan() {
 			s.Close()
 			break
 		}
-		go s.handleChan(src)
+		go s.handleChan(src, true)
 	}
 }
 
-func (s *TRPClient) handleChan(src net.Conn) {
+func (s *TRPClient) handleChan(src net.Conn, fromServer bool) {
 	lk, err := conn.NewConn(src).GetLinkInfo()
 	if err != nil || lk == nil {
 		src.Close()
 		s.logError("get connection info from server error %v", err)
 		return
 	}
-	//host for target processing
+	if fromServer {
+		if target, ok := s.cnf.TargetOverride(lk.ConnType, lk.Host); ok {
+			s.logTrace("override %s backend %s with %s", lk.ConnType, lk.Host, target)
+			lk.Host = target
+		}
+	}
 	lk.Host = common.FormatAddress(lk.Host)
 	//if Conn type is http, read the request and log
 	if lk.ConnType == "http" {

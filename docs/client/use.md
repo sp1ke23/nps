@@ -28,6 +28,33 @@
 ```
 
 
+## 配置文件模式
+
+以 `./npc -config=/path/to/npc.conf` 启动。使用服务端创建的客户端专用 `vkey` 时，需在服务端为该客户端开启「允许客户端通过配置文件连接」。
+
+### 覆盖 TCP 和 UDP 后端地址
+
+先在 NPS 服务端创建普通 TCP 和 UDP 隧道，再把以下配置块加入 `npc.conf`。覆盖规则只在 NPC 上生效，隧道的监听端口和服务端目标地址仍在 NPS 上配置。
+
+```ini
+[test_tcp_service]
+mode=tcp_override
+match_addr=127.0.0.1:18080
+target_addr=127.0.0.1:8080
+
+[test_udp_service]
+mode=udp_override
+match_addr=127.0.0.1:18081
+target_addr=127.0.0.1:8081
+```
+
+NPC 按 `Link.ConnType` 和服务端下发的原始 `Link.Host` 精确匹配。服务端若下发 `18080`，应填写 `match_addr=18080`。每个地址可填写 IPv4、域名或带方括号的 IPv6 加端口，也可只填端口。端口范围为 `1–65535`，`target_addr` 只填端口时拨号到 `127.0.0.1`。
+
+命中时 NPC 只尝试 `target_addr`，未命中时使用服务端下发的地址。同一协议和 `match_addr` 只能定义一条规则。配置无效时 NPC 会在启动时报告对应配置块，修正后重启生效。
+
+健康检查仍使用 `health_check_target`。如果 TCP 健康检查持续探测不可用的原地址，NPS 可能在发送 `Link` 之前将该地址摘除。
+
+
 ## GUI 客户端
 
 > 基于 Wails 开发的桌面 GUI，体积只有 5M，免安装，解压即用。
