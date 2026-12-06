@@ -263,6 +263,9 @@ func UpdateNpcNew() bool {
 
 type release struct {
 	TagName string `json:"tag_name"`
+	Assets  []struct {
+		Name string `json:"name"`
+	} `json:"assets"`
 }
 
 func downloadLatest(bin string) (string, error) {
@@ -274,7 +277,6 @@ func downloadLatest2(bin string, path string) (string, error) {
 }
 
 // downloadAndUnpack fetches the latest release package for the current OS/arch.
-// Releases ship as .tar.gz (see build.assets.sh / release.yml).
 func downloadAndUnpack(bin, unpackPath string) (string, error) {
 	data, err := metadataClient.Get("https://api.github.com/repos/yisier/nps/releases/latest")
 	if err != nil {
@@ -297,7 +299,16 @@ func downloadAndUnpack(bin, unpackPath string) (string, error) {
 	}
 	ver := rl.TagName
 	fmt.Println("the latest version is", ver)
-	filename := runtime.GOOS + "_" + runtime.GOARCH + "_" + bin + ".tar.gz"
+	assetBase := runtime.GOOS + "_" + runtime.GOARCH + "_" + bin
+	filename := assetBase + ".tar.gz"
+	if runtime.GOOS == "windows" && bin == "client" {
+		for _, asset := range rl.Assets {
+			if asset.Name == assetBase+".zip" {
+				filename = asset.Name
+				break
+			}
+		}
+	}
 	downloadUrl := fmt.Sprintf("https://github.com/yisier/nps/releases/download/%s/%s", ver, filename)
 	fmt.Println("download package from ", downloadUrl)
 	resp, err := http.Get(downloadUrl)
