@@ -57,13 +57,11 @@ jobs:
             dist/linux_arm64_client.tar.gz
           fail_on_unmatched_files: true
           tag_name: ${{ github.ref_name }}
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       - name: Update release notes from changelog
         if: github.ref_type == 'tag'
         shell: bash
         env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_TOKEN: ${{ github.token }}
         run: |
           tag="$GITHUB_REF_NAME"
           awk -v v="$tag" '
