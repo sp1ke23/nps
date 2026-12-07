@@ -1,17 +1,12 @@
 package client
 
 import (
-	"bufio"
-	"bytes"
 	"errors"
 	"fmt"
 	"io"
 	"net"
-	"net/http"
-	"net/http/httptest"
 	"os"
 	"path/filepath"
-	"strings"
 	"testing"
 	"time"
 
@@ -20,15 +15,19 @@ import (
 	"ehang.io/nps/lib/conn"
 )
 
-const backendTestTimeout = 3 * time.Second
-const backendTestPayload = "ping"
+const (
+	backendTestTimeout = 3 * time.Second
+	backendQuietTime   = 100 * time.Millisecond
+	backendTestPayload = "ping"
+)
 
 func TestBackendOverrideForwarding(t *testing.T) {
-	tcpOriginal := tcpTestBackend(t, "tcp original")
+	tcpOriginal := listenBackendTCP(t)
+	udpOriginal := listenBackendUDP(t)
 	tcpTarget := tcpTestBackend(t, "tcp override")
-	udpOriginal := udpTestBackend(t, "udp original")
 	udpTarget := udpTestBackend(t, "udp override")
-	_, tcpPort, err := net.SplitHostPort(tcpOriginal)
+	tcpHost, udpHost := tcpOriginal.Addr().String(), udpOriginal.LocalAddr().String()
+	_, tcpPort, err := net.SplitHostPort(tcpHost)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -36,45 +35,37 @@ func TestBackendOverrideForwarding(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	tcpRule := fmt.Sprintf("[tcp]\nmode=tcp_override\nmatch_addr=%s\ntarget_addr=%s\n", tcpOriginal, tcpTarget)
-	udpRule := fmt.Sprintf("[udp]\nmode=udp_override\nmatch_addr=%s\ntarget_addr=%s\n", udpOriginal, udpTarget)
-	cfg := backendTestConfig(t, tcpRule+udpRule)
-	missCfg := backendTestConfig(t, fmt.Sprintf(`[tcp]
+
+	cfg := backendTestConfig(t, fmt.Sprintf(`[tcp]
 mode=tcp_override
-match_addr=upstream.test:18080
+match_addr=%s
 target_addr=%s
 [udp]
 mode=udp_override
-match_addr=upstream.test:18081
+match_addr=%s
 target_addr=%s
-`, tcpTarget, udpTarget))
-	portCfg := backendTestConfig(t, fmt.Sprintf("[port]\nmode=tcp_override\nmatch_addr=%s\ntarget_addr=%s\n", tcpPort, tcpTargetPort))
-	tcpOnlyForUDP := backendTestConfig(t, fmt.Sprintf("[tcp]\nmode=tcp_override\nmatch_addr=%s\ntarget_addr=%s\n", udpOriginal, udpTarget))
-	udpOnlyForTCP := backendTestConfig(t, fmt.Sprintf("[udp]\nmode=udp_override\nmatch_addr=%s\ntarget_addr=%s\n", tcpOriginal, tcpTarget))
+[port]
+mode=tcp_override
+match_addr=%s
+target_addr=%s
+`, tcpHost, tcpTarget, udpHost, udpTarget, tcpPort, tcpTargetPort))
+	client := NewRPClient("", "", "tcp", "", cfg, 0)
 
-	for _, tc := range []struct {
-		name, network, host, want string
-		cfg                       *config.Config
-		fromServer                bool
-	}{
-		{"TCP hit", "tcp", tcpOriginal, "tcp override", cfg, true},
-		{"UDP hit", "udp", udpOriginal, "udp override", cfg, true},
-		{"TCP miss", "tcp", tcpOriginal, "tcp original", missCfg, true},
-		{"UDP miss", "udp", udpOriginal, "udp original", missCfg, true},
-		{"UDP skips TCP rule", "udp", udpOriginal, "udp original", tcpOnlyForUDP, true},
-		{"TCP skips UDP rule", "tcp", tcpOriginal, "tcp original", udpOnlyForTCP, true},
-		{"port Host misses expanded rule", "tcp", tcpPort, "tcp original", cfg, true},
-		{"port Host hits literal rule", "tcp", tcpPort, "tcp override", portCfg, true},
-		{"expanded Host misses port rule", "tcp", tcpOriginal, "tcp original", portCfg, true},
-		{"P2P skips rule", "tcp", tcpOriginal, "tcp original", cfg, false},
-		{"no config", "tcp", tcpOriginal, "tcp original", nil, true},
+	t.Run("rejected stream", func(t *testing.T) {
+		stream := openBackendTestLink(t, client, "http", tcpHost)
+		assertBackendLinkClosed(t, stream, nil)
+	})
+	for _, tc := range []struct{ name, network, host, label string }{
+		{"TCP hit after rejection", "tcp", tcpHost, "tcp override"},
+		{"UDP hit", "udp", udpHost, "udp override"},
+		{"port Host and target are supported", "tcp", tcpPort, "tcp override"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			stream := openBackendTestLink(t, tc.cfg, tc.network, tc.host, tc.fromServer)
+			stream := openBackendTestLink(t, client, tc.network, tc.host)
 			if _, err := io.WriteString(stream, backendTestPayload); err != nil {
 				t.Fatal(err)
 			}
-			want := tc.want + ":" + backendTestPayload
+			want := tc.label + ":" + backendTestPayload
 			response := make([]byte, len(want))
 			if _, err := io.ReadFull(stream, response); err != nil {
 				t.Fatal(err)
@@ -84,82 +75,137 @@ target_addr=%s
 			}
 		})
 	}
+	assertNoBackendTCP(t, tcpOriginal)
+	assertNoBackendUDP(t, udpOriginal)
 }
 
-func TestBackendOverrideDialErrorDoesNotFallBack(t *testing.T) {
-	original := tcpTestBackend(t, "original")
-	unavailable, err := net.Listen("tcp4", "127.0.0.1:0")
+func TestBackendOverrideRejectsUnlistedLinks(t *testing.T) {
+	tcpBackend := listenBackendTCP(t)
+	udpBackend := listenBackendUDP(t)
+	tcpHost, udpHost := tcpBackend.Addr().String(), udpBackend.LocalAddr().String()
+	_, tcpPort, err := net.SplitHostPort(tcpHost)
 	if err != nil {
 		t.Fatal(err)
 	}
+	_, udpPort, err := net.SplitHostPort(udpHost)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := backendTestConfig(t, fmt.Sprintf(`[tcp]
+mode=tcp_override
+match_addr=%s
+target_addr=%s
+[udp]
+mode=udp_override
+match_addr=%s
+target_addr=%s
+`, tcpHost, tcpHost, udpPort, udpHost))
+	crossedCfg := backendTestConfig(t, fmt.Sprintf(`[tcp]
+mode=tcp_override
+match_addr=%s
+target_addr=%s
+[udp]
+mode=udp_override
+match_addr=%s
+target_addr=%s
+`, udpHost, udpHost, tcpHost, tcpHost))
+	emptyCfg := backendTestConfig(t, "")
+
+	for _, tc := range []struct {
+		name, network, host string
+		cfg                 *config.Config
+	}{
+		{"TCP port misses full address", "tcp", tcpPort, cfg},
+		{"UDP full address misses port", "udp", udpHost, cfg},
+		{"TCP rule does not allow UDP", "udp", udpHost, crossedCfg},
+		{"UDP rule does not allow TCP", "tcp", tcpHost, crossedCfg},
+		{"TCP empty rules", "tcp", tcpHost, emptyCfg},
+		{"UDP empty rules", "udp", udpHost, emptyCfg},
+		{"TCP no config", "tcp", tcpHost, nil},
+		{"UDP no config", "udp", udpHost, nil},
+		{"HTTP", "http", tcpHost, cfg},
+		{"SOCKS5 UDP", "udp5", udpHost, cfg},
+		{"TCP4", "tcp4", tcpHost, cfg},
+		{"TCP6", "tcp6", tcpHost, cfg},
+		{"UDP4", "udp4", udpHost, cfg},
+		{"UDP6", "udp6", udpHost, cfg},
+		{"unknown", "unknown", tcpHost, cfg},
+		{"empty type", "", tcpHost, cfg},
+		{"uppercase type", "TCP", tcpHost, cfg},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			client := NewRPClient("", "", "tcp", "", tc.cfg, 0)
+			stream := openBackendTestLink(t, client, tc.network, tc.host)
+			send := func() error {
+				_, err := io.WriteString(stream, backendTestPayload)
+				return err
+			}
+			if tc.network == "udp5" {
+				header := common.NewUDPHeader(0, 0, common.ToSocksAddr(udpBackend.LocalAddr()))
+				send = func() error {
+					return common.NewUDPDatagram(header, []byte(backendTestPayload)).Write(stream)
+				}
+			}
+			assertBackendLinkClosed(t, stream, send)
+		})
+	}
+	assertNoBackendTCP(t, tcpBackend)
+	assertNoBackendUDP(t, udpBackend)
+}
+
+func TestBackendOverrideDialErrorDoesNotFallBack(t *testing.T) {
+	original := listenBackendTCP(t)
+	unavailable := listenBackendTCP(t)
 	target := unavailable.Addr().String()
 	if err := unavailable.Close(); err != nil {
 		t.Fatal(err)
 	}
-	cfg := backendTestConfig(t, fmt.Sprintf("[tcp]\nmode=tcp_override\nmatch_addr=%s\ntarget_addr=%s\n", original, target))
-	stream := openBackendTestLink(t, cfg, "tcp", original, true)
-	if _, err := io.WriteString(stream, backendTestPayload); err != nil && !errors.Is(err, io.ErrClosedPipe) {
-		t.Fatal(err)
+	cfg := backendTestConfig(t, fmt.Sprintf("[tcp]\nmode=tcp_override\nmatch_addr=%s\ntarget_addr=%s\n", original.Addr(), target))
+	client := NewRPClient("", "", "tcp", "", cfg, 0)
+	stream := openBackendTestLink(t, client, "tcp", original.Addr().String())
+	assertBackendLinkClosed(t, stream, nil)
+	assertNoBackendTCP(t, original)
+}
+
+func assertBackendLinkClosed(t *testing.T, stream net.Conn, send func() error) {
+	t.Helper()
+	if send != nil {
+		if err := send(); err != nil && !errors.Is(err, io.ErrClosedPipe) {
+			t.Fatal(err)
+		}
 	}
 	if n, err := stream.Read(make([]byte, 32)); n != 0 || !errors.Is(err, io.EOF) {
-		t.Fatalf("got %d bytes and %v; want EOF after override dial failed", n, err)
+		t.Fatalf("got %d bytes and %v; want EOF after the stream is closed", n, err)
 	}
 }
 
-func TestBackendOverrideSkipsHTTPAndSOCKS5UDP(t *testing.T) {
-	t.Run("HTTP", func(t *testing.T) {
-		backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			io.WriteString(w, r.URL.Path)
-		}))
-		defer backend.Close()
-		original := strings.TrimPrefix(backend.URL, "http://")
-		target := tcpTestBackend(t, "TCP override")
-		cfg := backendTestConfig(t, fmt.Sprintf("[tcp]\nmode=tcp_override\nmatch_addr=%s\ntarget_addr=%s\n", original, target))
-		stream := openBackendTestLink(t, cfg, "http", original, true)
-		if _, err := io.WriteString(stream, "GET /original HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n"); err != nil {
-			t.Fatal(err)
-		}
-		response, err := http.ReadResponse(bufio.NewReader(stream), nil)
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer response.Body.Close()
-		body, err := io.ReadAll(response.Body)
-		if err != nil || response.StatusCode != http.StatusOK || string(body) != "/original" {
-			t.Fatalf("unexpected HTTP response: status %d, body %q, error %v", response.StatusCode, body, err)
-		}
-	})
+func assertNoBackendTCP(t *testing.T, listener *net.TCPListener) {
+	t.Helper()
+	if err := listener.SetDeadline(time.Now().Add(backendQuietTime)); err != nil {
+		t.Fatal(err)
+	}
+	backend, err := listener.Accept()
+	if err == nil {
+		backend.Close()
+		t.Fatal("NPC dialed the original TCP backend")
+	}
+	if !errors.Is(err, os.ErrDeadlineExceeded) {
+		t.Fatal(err)
+	}
+}
 
-	t.Run("SOCKS5 UDP", func(t *testing.T) {
-		original := udpTestBackend(t, "original")
-		target := udpTestBackend(t, "override")
-		cfg := backendTestConfig(t, fmt.Sprintf("[udp]\nmode=udp_override\nmatch_addr=%s\ntarget_addr=%s\n", original, target))
-		stream := openBackendTestLink(t, cfg, "udp5", original, true)
-		address, err := net.ResolveUDPAddr("udp", original)
-		if err != nil {
-			t.Fatal(err)
-		}
-		header := common.NewUDPHeader(0, 0, common.ToSocksAddr(address))
-		if err := common.NewUDPDatagram(header, []byte(backendTestPayload)).Write(stream); err != nil {
-			t.Fatal(err)
-		}
-		framed := conn.NewConn(stream)
-		length, err := framed.GetLen()
-		if err != nil {
-			t.Fatal(err)
-		}
-		datagram, err := framed.GetShortContent(length)
-		if err != nil {
-			t.Fatal(err)
-		}
-		reply, err := common.ReadUDPDatagram(bytes.NewReader(datagram))
-		if err != nil {
-			t.Fatal(err)
-		}
-		if string(reply.Data) != "original:"+backendTestPayload {
-			t.Errorf("unexpected SOCKS5 UDP response: %q", reply.Data)
-		}
-	})
+func assertNoBackendUDP(t *testing.T, listener *net.UDPConn) {
+	t.Helper()
+	if err := listener.SetReadDeadline(time.Now().Add(backendQuietTime)); err != nil {
+		t.Fatal(err)
+	}
+	n, address, err := listener.ReadFrom(make([]byte, 64))
+	if err == nil {
+		t.Fatalf("backend received an unexpected UDP datagram (%d bytes from %s)", n, address)
+	}
+	if !errors.Is(err, os.ErrDeadlineExceeded) {
+		t.Fatal(err)
+	}
 }
 
 func backendTestConfig(t *testing.T, rules string) *config.Config {
@@ -175,14 +221,13 @@ func backendTestConfig(t *testing.T, rules string) *config.Config {
 	return cfg
 }
 
-func openBackendTestLink(t *testing.T, cfg *config.Config, network, host string, fromServer bool) net.Conn {
+func openBackendTestLink(t *testing.T, client *TRPClient, network, host string) net.Conn {
 	t.Helper()
 	server, npc := net.Pipe()
 	done := make(chan struct{})
-	client := NewRPClient("", "", "tcp", "", cfg, 0)
 	go func() {
 		defer close(done)
-		client.handleChan(npc, fromServer)
+		client.handleChan(npc)
 	}()
 	t.Cleanup(func() {
 		server.Close()
@@ -203,13 +248,19 @@ func openBackendTestLink(t *testing.T, cfg *config.Config, network, host string,
 	return server
 }
 
-func tcpTestBackend(t *testing.T, label string) string {
+func listenBackendTCP(t *testing.T) *net.TCPListener {
 	t.Helper()
-	listener, err := net.Listen("tcp4", "127.0.0.1:0")
+	listener, err := net.ListenTCP("tcp4", &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1)})
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { listener.Close() })
+	return listener
+}
+
+func tcpTestBackend(t *testing.T, label string) string {
+	t.Helper()
+	listener := listenBackendTCP(t)
 	go func() {
 		for {
 			backend, err := listener.Accept()
@@ -227,13 +278,19 @@ func tcpTestBackend(t *testing.T, label string) string {
 	return listener.Addr().String()
 }
 
-func udpTestBackend(t *testing.T, label string) string {
+func listenBackendUDP(t *testing.T) *net.UDPConn {
 	t.Helper()
-	backend, err := net.ListenPacket("udp4", "127.0.0.1:0")
+	backend, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { backend.Close() })
+	return backend
+}
+
+func udpTestBackend(t *testing.T, label string) string {
+	t.Helper()
+	backend := listenBackendUDP(t)
 	go func() {
 		payload := make([]byte, 64)
 		for {

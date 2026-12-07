@@ -27,6 +27,8 @@
 ./npc -server=ip:8024 -vkey=ytkpyr0er676m0r7,iwnbjfbvygvzyzzt  # 同时拉起多个隧道 ID（逗号拼接）
 ```
 
+只用命令行参数、快捷启动命令或环境变量仍可连接 NPS。要转发由 NPS 发起的 TCP 或 UDP 连接，须使用配置文件模式加载本地地址规则。
+
 
 ## 配置文件模式
 
@@ -34,7 +36,7 @@
 
 ### 覆盖 TCP 和 UDP 后端地址
 
-先在 NPS 服务端创建普通 TCP 和 UDP 隧道，再把以下配置块加入 `npc.conf`。覆盖规则只在 NPC 上生效，隧道的监听端口和服务端目标地址仍在 NPS 上配置。
+先在 NPS 服务端创建普通 TCP 和 UDP 隧道，再把以下配置块加入 `npc.conf`。升级 NPC 前，为每个需要转发的后端地址填写规则。覆盖规则只在 NPC 上生效，隧道的监听端口和服务端目标地址仍在 NPS 上配置。
 
 ```ini
 [test_tcp_service]
@@ -50,7 +52,9 @@ target_addr=127.0.0.1:8081
 
 NPC 按 `Link.ConnType` 和服务端下发的原始 `Link.Host` 精确匹配。服务端若下发 `18080`，应填写 `match_addr=18080`。每个地址可填写 IPv4、域名或带方括号的 IPv6 加端口，也可只填端口。端口范围为 `1–65535`，`target_addr` 只填端口时拨号到 `127.0.0.1`。
 
-命中时 NPC 只尝试 `target_addr`，未命中时使用服务端下发的地址。同一协议和 `match_addr` 只能定义一条规则。配置无效时 NPC 会在启动时报告对应配置块，修正后重启生效。
+命中时 NPC 只尝试 `target_addr`。未命中时，NPC 记录警告并关闭当前转发流，从而避免解析或拨号到服务端下发的地址。未加载规则时，所有 TCP 和 UDP 转发流都会被拒绝。同一协议和 `match_addr` 只能定义一条规则。配置无效时 NPC 会在启动时报告对应配置块，规则修改后重启生效。
+
+NPC 只接受 `Link.ConnType` 为 `tcp` 或 `udp` 的转发流。`http`、SOCKS5 UDP 的 `udp5` 和其他类型，以及服务端主动发起的 P2P 握手，都将被拒绝。本地显式配置的 P2P 访问端仍可尝试连接启用了 P2P 提供端的对端。
 
 健康检查仍使用 `health_check_target`。如果 TCP 健康检查持续探测不可用的原地址，NPS 可能在发送 `Link` 之前将该地址摘除。
 
@@ -63,6 +67,8 @@ NPC 按 `Link.ConnType` 和服务端下发的原始 `Link.Host` 精确匹配。�
 
 1. 粘贴 web 后台的【快捷启动命令】
 2. 手动填写 `-server`、`-vkey` 等参数
+
+这两种方式可连接 NPS。需要加载 TCP 或 UDP 后端规则时，请使用 NPC CLI 的配置文件模式。
 
 详细说明请参考 [GUI 客户端 README](https://github.com/yisier/nps/blob/master/cmd/npc/npc-gui/README.md)。
 
