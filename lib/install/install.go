@@ -144,7 +144,7 @@ func UpdateNps() (updated bool, err error) {
 		return false, err
 	}
 	fmt.Println("最新版本为：", latest)
-	if compareVersion(version.VERSION, latest) >= 0 {
+	if version.Compare(version.VERSION, latest) >= 0 {
 		fmt.Println("当前已是最新版本，无需更新")
 		return false, nil
 	}
@@ -183,43 +183,6 @@ func fetchLatestVersion() (string, error) {
 	return rl.TagName, nil
 }
 
-// compareVersion 按版本号逐段比较，返回 -1、0、1
-func compareVersion(a, b string) int {
-	av := parseVersion(a)
-	bv := parseVersion(b)
-	for i := 0; i < len(av) || i < len(bv); i++ {
-		var x, y int
-		if i < len(av) {
-			x = av[i]
-		}
-		if i < len(bv) {
-			y = bv[i]
-		}
-		if x < y {
-			return -1
-		}
-		if x > y {
-			return 1
-		}
-	}
-	return 0
-}
-
-func parseVersion(v string) []int {
-	v = strings.TrimPrefix(strings.TrimSpace(v), "v")
-	parts := strings.Split(v, ".")
-	nums := make([]int, len(parts))
-	for i, part := range parts {
-		for _, c := range part {
-			if c < '0' || c > '9' {
-				break
-			}
-			nums[i] = nums[i]*10 + int(c-'0')
-		}
-	}
-	return nums
-}
-
 func UpdateNpc() {
 	destPath, err := downloadLatest("client")
 	if err != nil {
@@ -243,7 +206,7 @@ func UpdateNpcNew() bool {
 		return false
 	}
 	fmt.Println("最新版本为：", latest)
-	if compareVersion(version.VERSION, latest) >= 0 {
+	if version.Compare(version.VERSION, latest) >= 0 {
 		fmt.Println("当前已是最新版本，无需更新")
 		return false
 	}

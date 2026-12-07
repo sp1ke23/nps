@@ -39,7 +39,7 @@ func CheckLatestVersion() (latest string, hasUpdate bool, err error) {
 		if versionCheckErr != nil {
 			return "", false, versionCheckErr
 		}
-		return versionCheckLatest, compareVersion(version.VERSION, versionCheckLatest) < 0, nil
+		return versionCheckLatest, version.Compare(version.VERSION, versionCheckLatest) < 0, nil
 	}
 
 	latest, err = fetchLatestVersion()
@@ -53,5 +53,5 @@ func CheckLatestVersion() (latest string, hasUpdate bool, err error) {
 	versionCheckLatest = latest
 	versionCheckErr = nil
 	versionCheckAt = time.Now()
-	return latest, compareVersion(version.VERSION, latest) < 0, nil
+	return latest, version.Compare(version.VERSION, latest) < 0, nil
 }
